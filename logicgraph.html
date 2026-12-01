@@ -32,6 +32,9 @@
                 P4 --> P5{"Is Timer 1 enabled?"}:::check
                 P5 -- "Yes" --> P6[("Start Timer 1 'empty'<br/>Job: delayed-action")]:::db
                 P5 -- "No" --> P7["Track state only"]
+
+                PD1["Event: PostDelete"]:::trigger --> PD2[("Cancel all post timers & clear state<br/>Redis: state and timer keys")]:::db
+                PD2 --> PD3(["Post inactive"])
             end
 
             %% Phase 2: Comment Activity & State Machine
@@ -63,14 +66,26 @@
             %% Phase 3: Alarm Rings (Scheduler)
             subgraph S ["Phase 3: Scheduler Execution"]
                 S1["Event: delayed-action (Alarm Rings)"]:::trigger --> S2{{"Check timerType in Event Data"}}:::check
-                
-                S2 -- "empty" --> S3["Execute Scenario A Action<br/>(remove / filter / none) & Notify"]:::action
-                
-                S2 -- "reply_warning" --> S4["Send Warning Notification<br/>(Includes calculated {{xy}})"]:::action
-                
-                S2 -- "reply_final" --> S5{{"Ghost Protection Check:<br/>Are any visible community comments left?"}}:::check
-                S5 -- "No" --> S6[("Reset State to 'waiting'<br/>(OP cannot reply to empty space)")]:::db
-                S5 -- "Yes" --> S7["Execute Scenario B Action<br/>(remove / filter / none) & Notify"]:::action
+
+                S2 --> S3{{"Can the post be fetched and is it still live?"}}:::check
+                S3 -- "No" --> S4[("Clear state and cancel remaining timers")]:::db
+                S3 -- "Yes" --> S5{{"Route by timerType"}}:::check
+
+                S5 -- "empty" --> S6["Execute Scenario A action<br/>(remove / filter / none)"]:::action
+                S5 -- "reply_warning" --> S7{{"Ghost protection:<br/>visible community comments remain?"}}:::check
+                S7 -- "Yes" --> S8["Prepare warning notification<br/>(includes calculated {{xy}})"]:::action
+                S7 -- "No" --> S9[("Reset state to 'waiting'<br/>(no visible comment to answer)")]:::db
+                S5 -- "reply_final" --> S10{{"Ghost protection:<br/>visible community comments remain?"}}:::check
+                S10 -- "No" --> S11[("Reset state to 'waiting'<br/>(no visible comment to answer)")]:::db
+                S10 -- "Yes" --> S12["Execute Scenario B action<br/>(remove / filter / none)"]:::action
+
+                S6 --> S13{{"Notification configured?"}}:::check
+                S8 --> S13
+                S12 --> S13
+                S13 -- "No" --> S14(["Done"])
+                S13 -- "Yes" --> S15{{"Re-fetch post and verify it is still live"}}:::check
+                S15 -- "No / inaccessible" --> S16["Skip comment or Modmail notification"]:::action
+                S15 -- "Yes" --> S17["Send configured comment or Modmail notification"]:::action
             end
 
             %% Phase 4: Manual Mod Override
@@ -86,7 +101,11 @@
 
             %% Connections between Subgraphs
             P6 -.->|Timer 1 Fires| S1
-            P14 -.->|Timer 3 Fires| S1
+            C12 -.->|Timer 2 Fires| S1
+            C14 -.->|Timer 3 Fires| S1
+            PD1 -.->|Cancel active jobs| P6
+            PD1 -.->|Cancel active jobs| C12
+            PD1 -.->|Cancel active jobs| C14
             C10 -.->|Cancels Job ID| P6
         </div>
     </div>

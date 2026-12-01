@@ -1,0 +1,14 @@
+{
+	"mcpServers": {
+		"devvit": {
+			"type": "stdio",
+			"command": "C:\\Program Files\\nodejs\\node.exe",
+			"args": [
+				"C:\\Users\\Adrian Kirchner\\AppData\\Roaming\\npm\\node_modules\\@devvit\\mcp\\dist\\index.js"
+			],
+			"tools": [
+				"*"
+			]
+		}
+	}
+}

@@ -13,6 +13,15 @@ function getTranslation(lang: string): TranslationStrings {
   return translations[lang] ?? translations['en']!;
 }
 
+const isPostDeleted = (post: {
+  authorName: string;
+  body: string | undefined;
+  removedByCategory: string | undefined;
+}) =>
+  post.authorName === '[deleted]' ||
+  post.body === '[deleted]' ||
+  post.removedByCategory === 'deleted';
+
 // ==========================================
 // FORM & MENU: TARGETED OP COMMENT WATCH
 // ==========================================
@@ -185,12 +194,20 @@ Devvit.addSchedulerJob({
 
       if (action === 'remove_post') {
         const post = await context.reddit.getPostById(postId);
+        if (isPostDeleted(post) || post.isRemoved()) {
+          console.log(`🛑 Watched post ${postId} was removed or deleted. Skipping timeout action.`);
+          return;
+        }
         if (!post.isRemoved()) {
           await post.remove(false);
           await post.addRemovalNote({ reasonId: '', modNote: note });
         }
       } else if (action === 'filter_post') {
         const post = await context.reddit.getPostById(postId);
+        if (isPostDeleted(post) || post.isRemoved()) {
+          console.log(`🛑 Watched post ${postId} was removed or deleted. Skipping timeout action.`);
+          return;
+        }
         await context.reddit.report(post, { reason: note });
       } else if (action === 'remove_comment') {
         const comment = await context.reddit.getCommentById(commentId);
@@ -242,8 +259,7 @@ Devvit.addSchedulerJob({
         return;
       }
 
-      const isPostDeleted = post.authorName === '[deleted]' || post.body === '[deleted]';
-      if (post.isRemoved() || isPostDeleted) {
+      if (post.isRemoved() || isPostDeleted(post)) {
         console.log(`🛑 Post ${postId} is already removed or deleted. Canceling action.`);
         await context.redis.del(`state:${postId}`); 
         await context.redis.del(`timer:empty:${postId}`);
@@ -339,17 +355,41 @@ Devvit.addSchedulerJob({
       }
 
       if (notificationType === 'comment') {
-        const comment = await post.addComment({ text: formattedNotificationText });
-        await comment.distinguish(true); 
+        let notificationPost = post;
+        try {
+          notificationPost = await context.reddit.getPostById(post.id);
+        } catch (error) {
+          console.log(`🛑 Post ${postId} became inaccessible before comment notification.`);
+          return;
+        }
+        if (isPostDeleted(notificationPost) || notificationPost.isRemoved()) {
+          console.log(`🛑 Post ${postId} was removed or deleted before comment notification.`);
+          return;
+        }
+        const comment = await notificationPost.addComment({ text: formattedNotificationText });
+        await comment.distinguish(true);
       } else if (notificationType === 'modmail') {
-        await context.reddit.modMail.createConversation({
+        let notificationPost = post;
+        try {
+          notificationPost = await context.reddit.getPostById(post.id);
+        } catch (error) {
+          console.log(`🛑 Post ${postId} became inaccessible before Modmail notification.`);
+          return;
+        }
+        if (isPostDeleted(notificationPost) || notificationPost.isRemoved()) {
+          console.log(`🛑 Post ${postId} was removed or deleted before Modmail notification.`);
+          return;
+        }
+        const modmail = await context.reddit.modMail.createConversation({
           subredditName: currentSubreddit, 
-          to: post.authorName,
+          to: notificationPost.authorName,
           subject: rawSubject,
           body: formattedNotificationText,
-          isAuthorHidden: true,
-          isArchived: autoArchive
+          isAuthorHidden: true
         });
+        if (autoArchive && modmail.conversation.id) {
+          await context.reddit.modMail.archiveConversation(modmail.conversation.id);
+        }
       }
 
     } catch (error) {
@@ -361,6 +401,25 @@ Devvit.addSchedulerJob({
 // ==========================================
 // TRIGGER 1: POST SUBMIT
 // ==========================================
+Devvit.addTrigger({
+  event: 'PostDelete',
+  onEvent: async (event, context) => {
+    const postId = event.postId;
+    if (!postId) return;
+
+    await context.redis.del(`state:${postId}`);
+    for (const timerName of ['empty', 'reply_final', 'reply_warning']) {
+      const jobId = await context.redis.get(`timer:${timerName}:${postId}`);
+      if (jobId) {
+        await context.scheduler.cancelJob(jobId);
+      }
+      await context.redis.del(`timer:${timerName}:${postId}`);
+    }
+
+    console.log(`🛑 Post ${postId} was deleted. Canceled active timers.`);
+  }
+});
+
 Devvit.addTrigger({
   event: 'PostSubmit',
   onEvent: async (event, context) => {
@@ -411,13 +470,17 @@ Devvit.addTrigger({
             const ignoreCommunityKarma = (settings.ignore_community_karma as number) ?? 0;
             if (ignoreCommunityKarma > 0) {
               try {
-                const subKarmaData = await user.getUserKarmaFromCurrentSubreddit() as any;
-                const subKarma = (subKarmaData?.commentKarma ?? 0) + (subKarmaData?.linkKarma ?? 0);
+                const subKarmaData = await user.getUserKarmaFromCurrentSubreddit();
+                const subKarma = (subKarmaData.fromComments ?? 0) + (subKarmaData.fromPosts ?? 0);
                 if (subKarma >= ignoreCommunityKarma) return;
-              } catch (err) {}
+              } catch (err) {
+                console.info(`[IGNORE] Could not read community karma for u/${authorName}.`, err);
+              }
             }
           }
-        } catch (err) {}
+        } catch (err) {
+          console.info(`[IGNORE] Could not read account details for u/${authorName}.`, err);
+        }
       }
 
       const stateExpireAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);

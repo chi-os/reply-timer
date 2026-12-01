@@ -7,6 +7,7 @@
     "entry": "src/main.ts",
     "triggers": [
       "onPostSubmit",
+      "onPostDelete",
       "onCommentCreate"
     ]
   },
