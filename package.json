@@ -27,7 +27,7 @@
     "@types/node": "^22.19.19",
     "devvit": "^0.15.6",
     "eslint": "10.9.1",
-    "globals": "17.12.0",
+    "globals": "17.15.0",
     "prettier": "^3.9.6",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-eslint": "8.68.0",
