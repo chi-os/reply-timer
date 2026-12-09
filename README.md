@@ -131,6 +131,10 @@ Settings are fully integrated into Reddit's native Mod Tools (Mod Tools -> Apps 
 
 ## Changelog
 
+### 3.2.1
+
+- updated devvit 0.15.7
+
 ### 3.2.0
 
 - updated devvit
